@@ -265,6 +265,92 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(personal['resetCreditsExpiresAt'], '')
         self.assertEqual(len(self.requests), 1)
 
+    def write_profile(self, folder, **account):
+        (folder / '.claude.json').write_text(json.dumps({'oauthAccount': account}))
+
+    def test_profile_plan_replaces_a_stale_max_label_after_a_downgrade(self):
+        # The token was minted on Max 20x; the profile was refreshed after the move to Pro.
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Max 20x'}))
+        self.write_profile(self.claude, organizationType='claude_pro',
+                           organizationRateLimitTier='default_claude_ai')
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Pro')
+
+    def test_profile_plan_is_written_even_when_the_reset_count_is_unchanged(self):
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Max 20x',
+                                           'resetCreditsAvailable': 1,
+                                           'resetCreditsExpiresAt': '2099-10-22T16:00:00+00:00'}))
+        self.write_profile(self.claude, organizationType='claude_pro')
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Pro')
+
+    def test_max_profile_names_its_multiplier(self):
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Max 5x'}))
+        self.write_profile(self.claude, organizationType='claude_max',
+                           organizationRateLimitTier='default_claude_max_20x', userRateLimitTier=None)
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 20x')
+
+    def test_max_profile_without_a_multiplier_keeps_omarchys_label(self):
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Max 20x'}))
+        self.write_profile(self.claude, organizationType='claude_max',
+                           userRateLimitTier='default_claude_ai', organizationRateLimitTier=None)
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 20x')
+        self.write_profile(self.claude, organizationType='claude_max',
+                           userRateLimitTier='default_claude_ai',
+                           organizationRateLimitTier='default_claude_max_5x')
+        record = self.run_main(['--force'], body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 5x')
+
+    def test_team_seat_and_missing_profile_keep_omarchys_label(self):
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Team 5x'}))
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Team 5x')
+        self.write_profile(self.claude, organizationType='claude_team',
+                           organizationRateLimitTier='default_claude_max_5x')
+        record = self.run_main(['--force'], body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Team 5x')
+
+    def test_default_folder_reads_the_home_profile(self):
+        claude = self.root / '.claude'
+        (self.root / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_pro'}}))
+        (claude / '.claude.json').write_text(json.dumps({'oauthAccount': {
+            'organizationType': 'claude_max', 'organizationRateLimitTier': 'default_claude_max_5x'}}))
+        with patch.dict(os.environ, {'HOME': str(self.root)}):
+            os.environ.pop('CLAUDE_CONFIG_DIR', None)
+            self.assertEqual(claude_limits.plan(claude), 'Pro')
+            os.environ['CLAUDE_CONFIG_DIR'] = str(claude)
+            self.assertEqual(claude_limits.plan(claude), 'Max 5x')
+
+    def test_legacy_profile_wins_and_a_profile_without_an_account_names_nothing(self):
+        claude = self.root / '.claude'
+        (claude / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_max'}}))
+        (claude / '.config.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_pro'}}))
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(claude_limits.plan(claude), 'Pro')
+            (claude / '.config.json').write_text(json.dumps({'oauthAccount': None}))
+            self.assertEqual(claude_limits.plan(claude), '')
+
+    def test_second_account_plan_comes_from_its_own_profile(self):
+        second = self.root / '.claude2'
+        second.mkdir()
+        (second / '.credentials.json').write_text(json.dumps({'claudeAiOauth': {
+            'accessToken': 'second-token', 'expiresAt': (time.time() + 3600) * 1000}}))
+        self.write_profile(second, organizationType='claude_pro')
+        self.write_profile(self.claude, organizationType='claude_max',
+                           organizationRateLimitTier='default_claude_max_5x')
+        settings = self.root / 'config/omarchy/ai-usage/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'accounts': [{'id': 'account-1', 'label': 'Claude Personal',
+                                                      'directories': [{'provider': 'claude', 'path': str(second)}]}]}))
+        usage = self.record.parent
+        (usage / 'claude-second.json').write_text(json.dumps({'id': 'claude-second', 'name': 'Claude Personal',
+                                                               'tierLabel': 'Max 20x'}))
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 5x')
+        self.assertEqual(json.loads((usage / 'claude-second.json').read_text())['tierLabel'], 'Pro')
+
     def test_expired_sign_in_sends_nothing(self):
         (self.root / '.claude/.credentials.json').write_text(json.dumps({'claudeAiOauth': {
             'accessToken': 'claude-token', 'expiresAt': 1000}}))
