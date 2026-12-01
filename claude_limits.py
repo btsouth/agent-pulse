@@ -116,13 +116,13 @@ def access_token(folder):
 
 def profile_path(folder):
     """Claude Code's profile for a login folder, found the way Omarchy finds it."""
-    folder = Path(folder)
+    folder = Path(folder).expanduser().resolve()
     legacy = folder / '.config.json'
     if legacy.exists():
         return legacy
     configured = os.environ.get('CLAUDE_CONFIG_DIR')
-    default = Path(os.path.expanduser('~/.claude'))
-    if folder == default and not (configured and claude_dir() == folder):
+    default = Path(os.path.expanduser('~/.claude')).resolve()
+    if folder == default and not (configured and claude_dir().resolve() == folder):
         return Path.home() / '.claude.json'
     return folder / '.claude.json'
 
@@ -139,10 +139,12 @@ def plan(folder):
     if kind == 'claude_pro':
         return 'Pro'
     if kind == 'claude_max':
-        tier = str(account.get('userRateLimitTier') or account.get('organizationRateLimitTier') or '')
-        match = re.search(r'max_(\d+x)', tier, re.IGNORECASE)
-        return 'Max ' + match.group(1) if match else 'Max'
-    # Team and Enterprise seats keep the label Omarchy gives them.
+        for key in ('userRateLimitTier', 'organizationRateLimitTier'):
+            match = re.search(r'max_(\d+x)', str(account.get(key) or ''), re.IGNORECASE)
+            if match:
+                return 'Max ' + match.group(1)
+    # Team and Enterprise seats, and a Max profile naming no multiplier, keep
+    # the label Omarchy gives them.
     return ''
 
 

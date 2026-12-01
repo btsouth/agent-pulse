@@ -291,6 +291,18 @@ class RefreshTests(unittest.TestCase):
         record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
         self.assertEqual(record['tierLabel'], 'Max 20x')
 
+    def test_max_profile_without_a_multiplier_keeps_omarchys_label(self):
+        self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Max 20x'}))
+        self.write_profile(self.claude, organizationType='claude_max',
+                           userRateLimitTier='default_claude_ai', organizationRateLimitTier=None)
+        record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 20x')
+        self.write_profile(self.claude, organizationType='claude_max',
+                           userRateLimitTier='default_claude_ai',
+                           organizationRateLimitTier='default_claude_max_5x')
+        record = self.run_main(['--force'], body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
+        self.assertEqual(record['tierLabel'], 'Max 5x')
+
     def test_team_seat_and_missing_profile_keep_omarchys_label(self):
         self.record.write_text(json.dumps({'id': 'claude', 'tierLabel': 'Team 5x'}))
         record = self.run_main(body={'cedar_ember': {'eligible': True, 'grants': [GRANT]}})
@@ -303,12 +315,13 @@ class RefreshTests(unittest.TestCase):
     def test_default_folder_reads_the_home_profile(self):
         claude = self.root / '.claude'
         (self.root / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_pro'}}))
-        (claude / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_max'}}))
+        (claude / '.claude.json').write_text(json.dumps({'oauthAccount': {
+            'organizationType': 'claude_max', 'organizationRateLimitTier': 'default_claude_max_5x'}}))
         with patch.dict(os.environ, {'HOME': str(self.root)}):
             os.environ.pop('CLAUDE_CONFIG_DIR', None)
             self.assertEqual(claude_limits.plan(claude), 'Pro')
             os.environ['CLAUDE_CONFIG_DIR'] = str(claude)
-            self.assertEqual(claude_limits.plan(claude), 'Max')
+            self.assertEqual(claude_limits.plan(claude), 'Max 5x')
 
     def test_legacy_profile_wins_and_a_profile_without_an_account_names_nothing(self):
         claude = self.root / '.claude'
