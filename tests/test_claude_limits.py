@@ -310,6 +310,15 @@ class RefreshTests(unittest.TestCase):
             os.environ['CLAUDE_CONFIG_DIR'] = str(claude)
             self.assertEqual(claude_limits.plan(claude), 'Max')
 
+    def test_legacy_profile_wins_and_a_profile_without_an_account_names_nothing(self):
+        claude = self.root / '.claude'
+        (claude / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_max'}}))
+        (claude / '.config.json').write_text(json.dumps({'oauthAccount': {'organizationType': 'claude_pro'}}))
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(claude_limits.plan(claude), 'Pro')
+            (claude / '.config.json').write_text(json.dumps({'oauthAccount': None}))
+            self.assertEqual(claude_limits.plan(claude), '')
+
     def test_second_account_plan_comes_from_its_own_profile(self):
         second = self.root / '.claude2'
         second.mkdir()
