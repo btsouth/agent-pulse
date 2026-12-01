@@ -11,6 +11,12 @@ is also the client the reset is spent from.
 
 The token is read from Claude Code's own credential file and sent only to
 Anthropic's usage endpoint.
+
+It also corrects the plan Omarchy's collector names. That collector trusts
+the plan stamped into the credentials when the token was first minted, which
+a token refresh keeps, so an account moved down from Max to Pro keeps reading
+Max. Claude Code refreshes the account's profile against the account itself,
+so the plan named there wins.
 """
 
 import json
@@ -106,6 +112,38 @@ def access_token(folder):
     if isinstance(expires, (int, float)) and 0 < expires <= time.time() * 1000:
         raise ValueError('Claude Code sign-in expired')
     return token
+
+
+def profile_path(folder):
+    """Claude Code's profile for a login folder, found the way Omarchy finds it."""
+    folder = Path(folder)
+    legacy = folder / '.config.json'
+    if legacy.exists():
+        return legacy
+    configured = os.environ.get('CLAUDE_CONFIG_DIR')
+    default = Path(os.path.expanduser('~/.claude'))
+    if folder == default and not (configured and claude_dir() == folder):
+        return Path.home() / '.claude.json'
+    return folder / '.claude.json'
+
+
+def plan(folder):
+    """The plan the account's profile names, or '' when it names no personal plan."""
+    try:
+        account = json.loads(profile_path(folder).read_text()).get('oauthAccount')
+    except (OSError, ValueError, AttributeError):
+        return ''
+    if not isinstance(account, dict):
+        return ''
+    kind = account.get('organizationType')
+    if kind == 'claude_pro':
+        return 'Pro'
+    if kind == 'claude_max':
+        tier = str(account.get('userRateLimitTier') or account.get('organizationRateLimitTier') or '')
+        match = re.search(r'max_(\d+x)', tier, re.IGNORECASE)
+        return 'Max ' + match.group(1) if match else 'Max'
+    # Team and Enterprise seats keep the label Omarchy gives them.
+    return ''
 
 
 def cli_version():
@@ -253,15 +291,18 @@ def save(cache, data):
             os.unlink(temporary)
 
 
-def update(path, count, expiry):
+def update(path, count, expiry, tier=''):
     try:
         before = path.read_bytes()
         record = json.loads(before)
     except (OSError, ValueError):
         return False
     fields = {'resetCreditsAvailable': count, 'resetCreditsExpiresAt': expiry}
+    if tier:
+        fields['tierLabel'] = tier
     # A record without the fields already reads as unknown.
-    if record.get('resetCreditsAvailable') == count and record.get('resetCreditsExpiresAt', '') == expiry:
+    if record.get('resetCreditsAvailable') == count and record.get('resetCreditsExpiresAt', '') == expiry \
+            and (not tier or record.get('tierLabel') == tier):
         return False
     record.update(fields)
     # A concurrent refresh owns a newer record; leave it alone.
@@ -330,7 +371,7 @@ def main(argv=None):
             continue
         cache = caches / ('claude-resets.json' if key == 'claude' else 'claude-resets-%s.json' % key)
         count, expiry = answer(cache, force, folder)
-        update(record, count, expiry)
+        update(record, count, expiry, plan(folder))
     # A record that lost its folder link keeps no count from the login it
     # used to have. Only this script writes these fields to Claude records.
     for record in sorted(usage.glob('claude[-:]*.json')):
